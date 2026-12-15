@@ -168,7 +168,7 @@ class AI:
             confidence = fact.get("confidence", 0)
             scope = fact.get("scope", "unspecified")
             
-            #retrieves the source's reliability and calculates the evidence score.
+            #Retrieves the source's reliability and calculates the evidence score.
             source_info = self.sources.get_source(source)
             if source_info:
                 reliability = source_info["reliability"]
@@ -205,10 +205,12 @@ class AI:
         
         if relationship == "is_a":
             article = "an" if object_name[0].lower() in "aeiou" else "a"
+            subject_article = "an" if subject[0].lower() in "aeiou" else "a"
+            
             if entity and entity.get("entity_class") == "individual":
                 return f"{subject.capitalize()} is {article} {object_name}."
             else:
-                return f"A {subject} is {article} {object_name}."
+                return f"{subject_article.capitalize()} {subject} is {article} {object_name}."
         elif relationship == "is_not_a":
             article = "an" if object_name[0].lower() in "aeiou" else "a"
             if entity and entity.get("entity_class") == "individual":
@@ -285,10 +287,29 @@ class AI:
                 
                 sentence = self.format_fact(fact)
                 
+                # Retrieve confidence and source reliability.
+                confidence = fact.get("confidence", 0)
+                source_name = fact.get("source", "Unknown")
+                source_record = self.sources.get_source(source_name)
+                
+                reliability = (
+                    source_record.get("reliability", 0)
+                    if source_record else 0
+                )
+                
+                # Calculate evidence strength.
+                evidence_strength = self.evidence.calculate(
+                    confidence, 
+                    reliability
+                )
+                
                 return (
                     f"{sentence}\n\n"
                     f"Fact ID: {fact['fact_id']}\n"
-                    f"Source: {fact.get('source', 'Unknown')}\n"
+                    f"Source: {source_name}\n"
+                    f"Confidence: {confidence * 100:.0f}%\n"
+                    f"Source Reliability: {reliability * 100:.0f}%\n"
+                    f"Evidence Strength: {evidence_strength * 100:.0f}%\n"
                     f"This is directly stored knowledge."
                 )
                 
@@ -307,43 +328,314 @@ class AI:
                 break
                 
         if conclusion is None:
-            return (
-                f"PG26 cannot establish that {subject} is {object_name}.\n\n"
-                "Knowledge Type: unverified\n"
-                "Status: No supporting knowledge or inference was found."
+            known_facts = []
+            
+            for fact in all_facts:
+                if fact["subject_id"] == subject_id:
+                    known_facts.append(fact)
+                    
+            response = [
+                f"PG26 cannot establish that {subject.capitalize()} "
+                f"is {object_name}."
+            ]
+            
+            if known_facts:
+                response.append(
+                    f"\nPG26 does have the following knowledge "
+                    f"about {subject.capitalize()}:"
+                )
+                
+                for fact in known_facts:
+                    # Retrieve confidence and source reliability.
+                    confidence = fact.get("confidence", 0)
+                    source_name = fact.get("source", "Unknown")
+                    source_record = self.sources.get_source(source_name)
+                    
+                    reliability = (
+                        source_record.get("reliability", 0)
+                        if source_record else 0
+                    )
+                    
+                    # Calculate evidence strength.
+                    evidence_strength = self.evidence.calculate(
+                        confidence,
+                        reliability
+                    )
+                    
+                    response.append(
+                        f"- {self.format_fact(fact)}\n"
+                        f"- Fact ID: {fact['fact_id']}\n"
+                        f"- Source: {source_name}\n"
+                        f"- Confidence: {confidence * 100:.0f}%,\n"
+                        f"- Source Reliability: {reliability * 100:.0f}%,\n"
+                        f"- Evidence Strength: {evidence_strength * 100:.0f}%\n"
+                    )
+            else:
+                response.append(
+                    "\nPG26 has no directly stored facts about "
+                    f"{subject.capitalize()}."
+                )
+                
+            response.append(
+                "\nKnowledge Type: unverified"
+                "\nStatus: No supporting evidence establishes "
+                "the requested conclusion."
             )
+            
+            return "\n".join(response)
+
         # Retrieve the original facts supporting the conclusion.   
         supporting_ids = conclusion.get("because", [])
         supporting_facts = []
+        missing_fact_ids = []
         
         for fact_id in supporting_ids:
+            found_fact = None
+            
             for fact in all_facts:
                 if fact.get("fact_id") == fact_id:
-                    supporting_facts.append(fact)
+                    found_fact = fact
                     break
-                    
-        if not supporting_facts:
-            return "I found the conclusion, but not its supporting facts."
+        
+            if found_fact is not None:
+                supporting_facts.append(found_fact)
+            else:
+                missing_fact_ids.append (fact_id)
             
+        # Check whether any supporting facts are missing.
+        if missing_fact_ids:
+            missing_list = ", ".join(
+                str(fact_id) for fact_id in missing_fact_ids
+            )
+            
+            return (
+                "PG26 cannot fully validate this inference.\n\n"
+                f"Missing supporting Fact ID(s): {missing_list}\n"
+                "Knowledge Type: incomplete evidence\n"
+                "Status: One or more supporting facts could not be found."
+            )
+            
+        if not supporting_facts:
+            return (
+                "PG26 cannot validate this inference.\n\n"
+                "Knowledge Type: incomplete evidence\n"
+                "Status: No supporting facts were available."
+            )
+
+        # Check supporting facts for contradictory evidence.
+        conflicting_facts = []
+        
+        for fact in supporting_facts:
+            conflicts = self.memory.find_conflicts(
+                fact["subject_id"],
+                fact["relationship"],
+                fact["object_id"]
+            )
+            
+            for conflict in conflicts:
+                conflicting_facts.append((fact, conflict))
+                
+        # Reject an inference when supporting evidence is contradicted.
+        if conflicting_facts:
+            conflict_messages = []
+        
+            for fact, conflict in conflicting_facts:
+                
+                original_sentence = self.format_fact(fact)
+                conflicting_sentence = self.format_fact(conflict)
+                
+                #Calculate evidence for the supporting fact.
+                confidence = fact.get("confidence", 0)  
+                source_name = fact.get("source", "Unknown")
+                source_record = self.sources.get_source(source_name)
+                
+                reliability = (
+                    source_record.get("reliability", 0)
+                    if source_record else 0
+                )
+                
+                evidence_strength = self.evidence.calculate(
+                    confidence,
+                    reliability
+                )   
+                
+                #Calculate evidence for the contradictory fact.
+                conflict_confidence = conflict.get("confidence", 0) 
+                conflict_source = conflict.get("source", "Unknown")
+                conflict_record = self.sources.get_source(conflict_source)
+
+                conflict_reliability = (
+                    conflict_record.get("reliability", 0)
+                    if conflict_record else 0
+                )
+                
+                conflict_evidence = self.evidence.calculate(
+                    conflict_confidence,
+                    conflict_reliability
+                )   
+                                
+                conflict_messages.append(
+                    f"{original_sentence}\n"
+                    f"Supporting Fact ID: {fact['fact_id']}\n"
+                    f"Source: {source_name}\n"
+                    f"Confidence: {confidence * 100:.0f}%\n"
+                    f"Source Reliability: {reliability * 100:.0f}%\n"
+                    f"Evidence Strength: {evidence_strength * 100:.0f}%\n"
+                    f"Contradictory Evidence: {conflicting_sentence}\n"
+                    f"Conflicting Fact ID: {conflict['fact_id']}\n"
+                    f"Source: {conflict_source}\n"
+                    f"Confidence: {conflict_confidence * 100:.0f}%\n"
+                    f"Source Reliability: {conflict_reliability * 100:.0f}%\n"
+                    f"Evidence Strength: {conflict_evidence * 100:.0f}%\n\n"
+                )
+                
+            return (
+                "PG26 cannot validate this inference because "
+                "contradictory evidence was found.\n\n"
+                + "\n\n".join(conflict_messages)
+                + "\n\nKnowledge Type: Conflicting evidence\n"
+                "Status: Inference validation failed."
+            )
+        
         # Format the supporting facts for the user.
         explanation = []
         
         for fact in supporting_facts:
             sentence = self.format_fact(fact)
+            
+            # Retrieve confidence and source reliability.
+            confidence = fact.get("confidence", 0)
+            source_name = fact.get("source", "Unknown")
+            source_record = self.sources.get_source(source_name)
+            
+            reliability = (
+                source_record.get("reliability", 0)
+                if source_record else 0
+            )
+            
+            # Calculate evidence strength.
+            evidence_strength = self.evidence.calculate(
+                confidence,
+                reliability
+            )
+            
+            explanation.append(
+                f"{sentence}\n"
+                f"Fact ID: {fact['fact_id']}\n"
+                f"Source: {source_name}\n"
+                f"Confidence: {confidence * 100:.0f}%\n"
+                f"Source Reliability: {reliability * 100:.0f}%\n"
+                f"Evidence Strength: {evidence_strength * 100:.0f}%"
+            )
+
+        chain = []
+        
+        for fact in supporting_facts:
+            sentence = self.format_fact(fact)
+            chain.append(
+                f"Fact {fact['fact_id']}: {sentence}"
+            )
+        chain.append(
+            f"Conclusion: {subject.capitalize()} is {object_name}."
+        )
+        explanation.append(
+            "Reasoning chain:\n\n" +
+            "\n    ↓\n".join(chain)
+        )
+        
+        #Explain how two supporting facts connect.
+        connected = (
+            bool(supporting_facts)
+            and supporting_facts[0]["relationship"] == "is_a"
+            and supporting_facts[-1]["relationship"]== "is_a"
+            and supporting_facts[0]["subject_id"] == conclusion["subject_id"]
+            and supporting_facts[-1]["object_id"] == conclusion["object_id"]
+        )
+        
+        #Verify that every fact connects to the next fact.
+        if connected:
+            for index in range(len(supporting_facts) -1):
+                current_fact = supporting_facts[index]
+                next_fact = supporting_facts[index + 1]
+                
+                if (
+                    current_fact["relationship"] != "is_a"
+                    or next_fact["relationship"] != "is_a"
+                    or current_fact["object_id"] != next_fact["subject_id"]
+                ):
+                    connected = False
+                    break
+                
+        # Reject an inference when the reasoning chain is invalid.
+        if not connected:
+            return (
+                "PG26 cannot validate this inference.\n\n"
+                "Knowledge Type: invalid inference\n"
+                "Status: Supporting facts do not form "
+                "a valid reasoning chain."
+            )
+            
+        if connected:
+            fact_sentences = []
+            
+            for fact in supporting_facts:
+                sentence = self.format_fact(fact).rstrip(".")
+                fact_sentences.append(sentence)
+                
+            if len(fact_sentences) == 1:
+                reason = fact_sentences[0]
+                
+            elif len(fact_sentences) == 2:
+                reason = (
+                    f"{fact_sentences[0]}, and "
+                    f"{fact_sentences[1][0].lower() + fact_sentences[1][1:]}"
+                )
+                
+            else:
+                middle_sentences = [
+                    sentence[0].lower() + sentence[1:]
+                    for sentence in fact_sentences[1:-1]
+                ]
+                
+                final_sentence = (
+                    fact_sentences[-1][0].lower()
+                    + fact_sentences[-1][1:]
+                )
+                
+                reason = (
+                    fact_sentences[0]
+                    + ", "
+                    + ", ".join(middle_sentences)
+                    + ", and "
+                    + final_sentence
+                )
                 
             explanation.append(
-                f"{sentence} (Fact ID: {fact['fact_id']}, Source: {fact.get('source', 'Unknown')})"
-            )    
+                f"PG26 reached this conclusion because {reason}."
+            )
+        
         explanation.append(
-            f"Therefore, PG26 infers that {subject} is {object_name}."
+            f"Therefore, PG26 infers that {subject.capitalize()} is {object_name}."
         )
+        
         # Identify the nature and origin of the conclusion.
         confidence = conclusion.get("confidence", 0)
+        source_name = conclusion.get("source", "Unknown")
+        source_record = self.sources.get_source(source_name)
+        
+        reliability = (
+            source_record.get("reliability", 0)
+            if source_record else 0
+        )
+        
+        evidence_strength = self.evidence.calculate(confidence, reliability)
         
         explanation.append(
             f"Knowledge Type: {conclusion.get('type', 'Unknown')}\n"
-            f"Source: {conclusion.get('source', 'Unknown')}\n"
+            f"Source: {source_name}\n"
             f"Confidence: {confidence * 100:.0f}%\n"
+            f"Source Reliability: {reliability * 100:.0f}%\n"
+            f"Evidence Strength: {evidence_strength * 100:.0f}%\n"
             "This conclusion was derived by PG26, "
             "not directly taught as a fact."
         )
@@ -430,10 +722,6 @@ class AI:
             )
             
        
-
-        """print(self.entities.get_entity_name(1))
-        print(self.entities.get_entity_name(2))"""
-        
         added = self.memory.add_fact(
             subject_id,
             relationship,
