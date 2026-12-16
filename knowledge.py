@@ -184,7 +184,11 @@ class KnowledgeBase:
             "is_a": "is_not_a",
             "is_not_a": "is_a",
             "is": "is_not",
-            "is_not": "is"
+            "is_not": "is",
+            "can": "can_not",
+            "can_not": "can",
+            "has": "has_not",
+            "has_not": "has"
         }
         opposite = opposites.get(relationship)
         if opposite is None:
@@ -199,7 +203,31 @@ class KnowledgeBase:
                 return fact
                 
         return None
-        
+    
+    # Find all opposing facts.
+    def find_conflicts(self, subject_id, relationship, object_id):
+        opposites = {
+            "is_a": "is_not_a",
+            "is_not_a": "is_a",
+            "is": "is_not",
+            "is_not": "is",
+            "can": "can_not",
+            "can_not": "can",
+            "has": "has_not",
+            "has_not": "has"
+        }
+        opposite = opposites.get(relationship)
+        if opposite is None:
+            return []
+        conflicts = []
+        for fact in self.facts:
+            if (
+                fact["subject_id"] == subject_id
+                and fact["relationship"] == opposite
+                and fact["object_id"] == object_id
+            ):
+                conflicts.append(fact)
+        return conflicts
         
         
         
